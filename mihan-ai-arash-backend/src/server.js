@@ -23,10 +23,16 @@ for (const key of required) {
 const supabase = createClient(
   process.env.SUPABASE_URL,
   process.env.SUPABASE_SERVICE_ROLE_KEY,
-  { auth: { persistSession: false, autoRefreshToken: false } }
+  {
+    auth: {
+      persistSession: false,
+      autoRefreshToken: false
+    }
+  }
 );
 
 const app = express();
+
 app.disable("x-powered-by");
 app.use(helmet());
 app.use(express.json({ limit: "32kb" }));
@@ -48,14 +54,20 @@ app.use("/api", rateLimit({
   legacyHeaders: false
 }));
 
+// Authentication
 function requireBotToken(req, res, next) {
   const header = req.get("authorization") || "";
+
   const token = header.startsWith("Bearer ")
-    ? header.slice(7)
+    ? header.slice(7).trim()
     : "";
 
-  if (!token || token !== process.env.BOT_API_TOKEN) {
-    return res.status(401).json({ error: "Unauthorized" });
+  const expected = (process.env.BOT_API_TOKEN || "").trim();
+
+  if (!token || !expected || token !== expected) {
+    return res.status(401).json({
+      error: "Unauthorized"
+    });
   }
 
   next();
@@ -67,6 +79,7 @@ function validString(value, max = 500) {
     value.length <= max;
 }
 
+// Arash personality
 const SYSTEM_PROMPT = `
 تو Arash هستی؛ دستیار هوش مصنوعی Mihan AI.
 
@@ -82,6 +95,7 @@ const SYSTEM_PROMPT = `
 - از اطلاعات حافظه فقط برای پاسخ به همان کاربر استفاده کن.
 `;
 
+// Gemini API
 async function askGemini(contents, memoryText = "") {
   const model = process.env.GEMINI_MODEL || "gemini-3.5-flash";
 
@@ -114,7 +128,12 @@ async function askGemini(contents, memoryText = "") {
   const result = await response.json();
 
   if (!response.ok) {
-    console.error("Gemini API error:", response.status, result.error?.message);
+    console.error(
+      "Gemini API error:",
+      response.status,
+      result.error?.message
+    );
+
     throw new Error(
       `Gemini API request failed with HTTP ${response.status}`
     );
@@ -132,6 +151,7 @@ async function askGemini(contents, memoryText = "") {
   return answer;
 }
 
+// Health check
 app.get("/health", (_req, res) => {
   res.json({
     ok: true,
@@ -139,29 +159,43 @@ app.get("/health", (_req, res) => {
   });
 });
 
+// Protect API routes
 app.use("/api", requireBotToken);
 
-// دریافت حافظه و تاریخچه کاربر
+// Get user memory and history
 app.get("/api/memory/:externalUserId", async (req, res) => {
   const externalUserId = req.params.externalUserId;
   const platform = String(req.query.platform || "mihan_chat");
 
-  if (!validString(externalUserId, 200) ||
-      !validString(platform, 40)) {
-    return res.status(400).json({ error: "Invalid user identifier" });
+  if (
+    !validString(externalUserId, 200) ||
+    !validString(platform, 40)
+  ) {
+    return res.status(400).json({
+      error: "Invalid user identifier"
+    });
   }
 
   const { data: user, error: userError } = await supabase
     .from("mihan_users")
     .upsert(
-      { platform, external_user_id: externalUserId },
-      { onConflict: "platform,external_user_id" }
+      {
+        platform,
+        external_user_id: externalUserId
+      },
+      {
+        onConflict: "platform,external_user_id"
+      }
     )
     .select("id, username, memory_enabled")
     .single();
 
   if (userError) {
-    return res.status(500).json({ error: "Database error" });
+    console.error("User error:", userError.message);
+
+    return res.status(500).json({
+      error: "Database error"
+    });
   }
 
   const { data: memory, error: memoryError } = await supabase
@@ -171,7 +205,11 @@ app.get("/api/memory/:externalUserId", async (req, res) => {
     .maybeSingle();
 
   if (memoryError) {
-    return res.status(500).json({ error: "Database error" });
+    console.error("Memory error:", memoryError.message);
+
+    return res.status(500).json({
+      error: "Database error"
+    });
   }
 
   const { data: messages, error: messagesError } = await supabase
@@ -182,7 +220,11 @@ app.get("/api/memory/:externalUserId", async (req, res) => {
     .limit(20);
 
   if (messagesError) {
-    return res.status(500).json({ error: "Database error" });
+    console.error("Messages error:", messagesError.message);
+
+    return res.status(500).json({
+      error: "Database error"
+    });
   }
 
   res.json({
@@ -192,7 +234,7 @@ app.get("/api/memory/:externalUserId", async (req, res) => {
   });
 });
 
-// ذخیره حافظه با اجازه کاربر
+// Update user memory
 app.put("/api/memory/:externalUserId", async (req, res) => {
   const externalUserId = req.params.externalUserId;
   const platform = String(req.body.platform || "mihan_chat");
@@ -205,9 +247,13 @@ app.put("/api/memory/:externalUserId", async (req, res) => {
     memory_enabled = true
   } = req.body;
 
-  if (!validString(externalUserId, 200) ||
-      !validString(platform, 40)) {
-    return res.status(400).json({ error: "Invalid user identifier" });
+  if (
+    !validString(externalUserId, 200) ||
+    !validString(platform, 40)
+  ) {
+    return res.status(400).json({
+      error: "Invalid user identifier"
+    });
   }
 
   if (
@@ -222,7 +268,9 @@ app.put("/api/memory/:externalUserId", async (req, res) => {
     topics.length > 100 ||
     typeof memory_enabled !== "boolean"
   ) {
-    return res.status(400).json({ error: "Invalid memory payload" });
+    return res.status(400).json({
+      error: "Invalid memory payload"
+    });
   }
 
   const { data: user, error: userError } = await supabase
@@ -233,13 +281,19 @@ app.put("/api/memory/:externalUserId", async (req, res) => {
         external_user_id: externalUserId,
         memory_enabled
       },
-      { onConflict: "platform,external_user_id" }
+      {
+        onConflict: "platform,external_user_id"
+      }
     )
     .select("id")
     .single();
 
   if (userError) {
-    return res.status(500).json({ error: "Database error" });
+    console.error("User error:", userError.message);
+
+    return res.status(500).json({
+      error: "Database error"
+    });
   }
 
   if (!memory_enabled) {
@@ -249,30 +303,49 @@ app.put("/api/memory/:externalUserId", async (req, res) => {
       .eq("user_id", user.id);
 
     if (error) {
-      return res.status(500).json({ error: "Database error" });
+      console.error("Memory delete error:", error.message);
+
+      return res.status(500).json({
+        error: "Database error"
+      });
     }
 
-    return res.json({ ok: true, memory_enabled: false });
+    return res.json({
+      ok: true,
+      memory_enabled: false
+    });
   }
 
   const { error } = await supabase
     .from("mihan_user_memory")
-    .upsert({
-      user_id: user.id,
-      summary,
-      preferences,
-      important_facts,
-      topics
-    }, { onConflict: "user_id" });
+    .upsert(
+      {
+        user_id: user.id,
+        summary,
+        preferences,
+        important_facts,
+        topics
+      },
+      {
+        onConflict: "user_id"
+      }
+    );
 
   if (error) {
-    return res.status(500).json({ error: "Database error" });
+    console.error("Memory save error:", error.message);
+
+    return res.status(500).json({
+      error: "Database error"
+    });
   }
 
-  res.json({ ok: true, memory_enabled: true });
+  res.json({
+    ok: true,
+    memory_enabled: true
+  });
 });
 
-// ذخیره پیام
+// Save message
 app.post("/api/messages", async (req, res) => {
   const {
     external_user_id,
@@ -289,46 +362,68 @@ app.post("/api/messages", async (req, res) => {
     !validString(room_id, 200) ||
     !validString(content, 8000) ||
     !["user", "assistant", "system"].includes(sender_role) ||
-    (external_message_id !== null &&
-      !validString(external_message_id, 200))
+    (
+      external_message_id !== null &&
+      !validString(external_message_id, 200)
+    )
   ) {
-    return res.status(400).json({ error: "Invalid message payload" });
+    return res.status(400).json({
+      error: "Invalid message payload"
+    });
   }
 
   const { data: user, error: userError } = await supabase
     .from("mihan_users")
     .upsert(
-      { platform, external_user_id },
-      { onConflict: "platform,external_user_id" }
+      {
+        platform,
+        external_user_id
+      },
+      {
+        onConflict: "platform,external_user_id"
+      }
     )
     .select("id")
     .single();
 
   if (userError) {
-    return res.status(500).json({ error: "Database error" });
+    console.error("User error:", userError.message);
+
+    return res.status(500).json({
+      error: "Database error"
+    });
   }
 
   const { error } = await supabase
     .from("mihan_messages")
-    .upsert({
-      user_id: user.id,
-      room_id,
-      external_message_id,
-      sender_role,
-      content
-    }, {
-      onConflict: "room_id,external_message_id",
-      ignoreDuplicates: true
-    });
+    .upsert(
+      {
+        user_id: user.id,
+        room_id,
+        external_message_id,
+        sender_role,
+        content
+      },
+      {
+        onConflict: "room_id,external_message_id",
+        ignoreDuplicates: true
+      }
+    );
 
   if (error) {
-    return res.status(500).json({ error: "Database error" });
+    console.error("Message save error:", error.message);
+
+    return res.status(500).json({
+      error: "Database error"
+    });
   }
 
-  res.json({ ok: true });
+  res.json({
+    ok: true
+  });
 });
 
-// گفت‌وگو با Arash و Gemini
+// Chat with Arash and Gemini
 app.post("/api/chat", async (req, res) => {
   const {
     external_user_id,
@@ -349,19 +444,26 @@ app.post("/api/chat", async (req, res) => {
   }
 
   try {
-    // شناسایی کاربر
+    // Identify user
     const { data: user, error: userError } = await supabase
       .from("mihan_users")
       .upsert(
-        { platform, external_user_id },
-        { onConflict: "platform,external_user_id" }
+        {
+          platform,
+          external_user_id
+        },
+        {
+          onConflict: "platform,external_user_id"
+        }
       )
       .select("id, memory_enabled")
       .single();
 
-    if (userError) throw new Error("Could not load user");
+    if (userError) {
+      throw new Error("Could not load user");
+    }
 
-    // دریافت حافظه فقط در صورت فعال بودن
+    // Load memory
     let memoryText = "";
 
     if (user.memory_enabled) {
@@ -371,14 +473,16 @@ app.post("/api/chat", async (req, res) => {
         .eq("user_id", user.id)
         .maybeSingle();
 
-      if (memoryError) throw new Error("Could not load memory");
+      if (memoryError) {
+        throw new Error("Could not load memory");
+      }
 
       if (memory) {
         memoryText = JSON.stringify(memory);
       }
     }
 
-    // ثبت پیام کاربر
+    // Save user message
     const { error: saveUserError } = await supabase
       .from("mihan_messages")
       .insert({
@@ -388,9 +492,11 @@ app.post("/api/chat", async (req, res) => {
         content: message
       });
 
-    if (saveUserError) throw new Error("Could not save user message");
+    if (saveUserError) {
+      throw new Error("Could not save user message");
+    }
 
-    // دریافت تاریخچه همین اتاق
+    // Load this user's history in this room
     const { data: history, error: historyError } = await supabase
       .from("mihan_messages")
       .select("sender_role, content")
@@ -400,7 +506,9 @@ app.post("/api/chat", async (req, res) => {
       .order("created_at", { ascending: false })
       .limit(16);
 
-    if (historyError) throw new Error("Could not load chat history");
+    if (historyError) {
+      throw new Error("Could not load chat history");
+    }
 
     const contents = (history || [])
       .reverse()
@@ -409,10 +517,10 @@ app.post("/api/chat", async (req, res) => {
         parts: [{ text: item.content }]
       }));
 
-    // درخواست پاسخ از Gemini
+    // Ask Gemini
     const answer = await askGemini(contents, memoryText);
 
-    // ذخیره پاسخ Arash
+    // Save Arash response
     const { error: saveAnswerError } = await supabase
       .from("mihan_messages")
       .insert({
@@ -422,9 +530,11 @@ app.post("/api/chat", async (req, res) => {
         content: answer
       });
 
-    if (saveAnswerError) throw new Error("Could not save assistant response");
+    if (saveAnswerError) {
+      throw new Error("Could not save assistant response");
+    }
 
-    res.json({
+    return res.json({
       ok: true,
       reply: answer,
       assistant: "Arash"
@@ -433,13 +543,14 @@ app.post("/api/chat", async (req, res) => {
   } catch (error) {
     console.error("Chat error:", error.message);
 
-    res.status(500).json({
+    return res.status(500).json({
       error: "Chat request failed",
       message: error.message
     });
   }
 });
 
+// Start server
 const port = Number(process.env.PORT || 3000);
 
 app.listen(port, () => {
