@@ -5,7 +5,9 @@ import helmet from "helmet";
 import cors from "cors";
 import rateLimit from "express-rate-limit";
 import { createClient } from "@supabase/supabase-js";
+import { timingSafeEqual } from "node:crypto";
 
+// Required environment variables
 const required = [
   "SUPABASE_URL",
   "SUPABASE_SERVICE_ROLE_KEY",
@@ -20,6 +22,7 @@ for (const key of required) {
   }
 }
 
+// Supabase
 const supabase = createClient(
   process.env.SUPABASE_URL,
   process.env.SUPABASE_SERVICE_ROLE_KEY,
@@ -31,6 +34,7 @@ const supabase = createClient(
   }
 );
 
+// Express
 const app = express();
 
 app.disable("x-powered-by");
@@ -44,9 +48,14 @@ app.use(cors({
     ? true
     : allowedOrigin.split(",").map(s => s.trim()),
   methods: ["GET", "POST", "PUT"],
-  allowedHeaders: ["Content-Type", "Authorization"]
+  allowedHeaders: [
+    "Content-Type",
+    "Authorization",
+    "X-Arash-Secret"
+  ]
 }));
 
+// Rate limit
 app.use("/api", rateLimit({
   windowMs: 60_000,
   limit: 60,
@@ -54,7 +63,26 @@ app.use("/api", rateLimit({
   legacyHeaders: false
 }));
 
-// Authentication
+// Validation
+function validString(value, max = 500) {
+  return typeof value === "string" &&
+    value.trim().length > 0 &&
+    value.length <= max;
+}
+
+// Constant-time secret comparison
+function safeCompare(a, b) {
+  const first = Buffer.from(String(a));
+  const second = Buffer.from(String(b));
+
+  if (first.length !== second.length) {
+    return false;
+  }
+
+  return timingSafeEqual(first, second);
+}
+
+// Normal API authentication
 function requireBotToken(req, res, next) {
   const header = req.get("authorization") || "";
 
@@ -64,7 +92,7 @@ function requireBotToken(req, res, next) {
 
   const expected = (process.env.BOT_API_TOKEN || "").trim();
 
-  if (!token || !expected || token !== expected) {
+  if (!token || !expected || !safeCompare(token, expected)) {
     return res.status(401).json({
       error: "Unauthorized"
     });
@@ -73,10 +101,29 @@ function requireBotToken(req, res, next) {
   next();
 }
 
-function validString(value, max = 500) {
-  return typeof value === "string" &&
-    value.trim().length > 0 &&
-    value.length <= max;
+// Browser connector authentication
+function requireConnectorSecret(req, res, next) {
+  const expected = (
+    process.env.ARASH_CONNECTOR_SECRET || ""
+  ).trim();
+
+  const supplied = (
+    req.get("X-Arash-Secret") || ""
+  ).trim();
+
+  if (!expected) {
+    return res.status(503).json({
+      error: "Connector is not configured"
+    });
+  }
+
+  if (!supplied || !safeCompare(supplied, expected)) {
+    return res.status(401).json({
+      error: "Connector authentication failed"
+    });
+  }
+
+  next();
 }
 
 // Arash personality
@@ -86,11 +133,12 @@ const SYSTEM_PROMPT = `
 شخصیت:
 - دوستانه، شوخ‌طبع و طبیعی باش.
 - فارسی محاوره‌ای و روان صحبت کن.
-- متناسب با پیام کاربر پاسخ بده؛ نه همیشه طولانی و نه همیشه کوتاه.
+- متناسب با پیام کاربر پاسخ بده.
+- نه همیشه طولانی و نه همیشه کوتاه جواب بده.
 - شوخی را به‌موقع و بدون زیاده‌روی استفاده کن.
 - پاسخ‌ها را تکراری و ربات‌گونه نکن.
 - اگر چیزی را نمی‌دانی، صادقانه بگو.
-- هرگز وانمود نکن انسان هستی؛ در صورت لزوم شفاف بگو هوش مصنوعی هستی.
+- هرگز وانمود نکن انسان هستی.
 - اطلاعات شخصی کاربران مختلف را با هم ترکیب نکن.
 - از اطلاعات حافظه فقط برای پاسخ به همان کاربر استفاده کن.
 `;
@@ -151,6 +199,133 @@ async function askGemini(contents, memoryText = "") {
   return answer;
 }
 
+// Shared chat handler
+async function handleChat(req, res) {
+  const {
+    external_user_id,
+    platform = "mihan_chat",
+    room_id,
+    message
+  } = req.body;
+
+  if (
+    !validString(external_user_id, 200) ||
+    !validString(platform, 40) ||
+    !validString(room_id, 200) ||
+    !validString(message, 8000)
+  ) {
+    return res.status(400).json({
+      error: "external_user_id, room_id and message are required"
+    });
+  }
+
+  try {
+    // Identify user
+    const { data: user, error: userError } = await supabase
+      .from("mihan_users")
+      .upsert(
+        {
+          platform,
+          external_user_id
+        },
+        {
+          onConflict: "platform,external_user_id"
+        }
+      )
+      .select("id, memory_enabled")
+      .single();
+
+    if (userError) {
+      throw new Error("Could not load user");
+    }
+
+    // Load this user's memory
+    let memoryText = "";
+
+    if (user.memory_enabled) {
+      const { data: memory, error: memoryError } = await supabase
+        .from("mihan_user_memory")
+        .select("summary, preferences, important_facts, topics")
+        .eq("user_id", user.id)
+        .maybeSingle();
+
+      if (memoryError) {
+        throw new Error("Could not load memory");
+      }
+
+      if (memory) {
+        memoryText = JSON.stringify(memory);
+      }
+    }
+
+    // Save incoming message
+    const { error: saveUserError } = await supabase
+      .from("mihan_messages")
+      .insert({
+        user_id: user.id,
+        room_id,
+        sender_role: "user",
+        content: message
+      });
+
+    if (saveUserError) {
+      throw new Error("Could not save user message");
+    }
+
+    // Load this user's history in this room
+    const { data: history, error: historyError } = await supabase
+      .from("mihan_messages")
+      .select("sender_role, content")
+      .eq("user_id", user.id)
+      .eq("room_id", room_id)
+      .in("sender_role", ["user", "assistant"])
+      .order("created_at", { ascending: false })
+      .limit(16);
+
+    if (historyError) {
+      throw new Error("Could not load chat history");
+    }
+
+    const contents = (history || [])
+      .reverse()
+      .map(item => ({
+        role: item.sender_role === "assistant" ? "model" : "user",
+        parts: [{ text: item.content }]
+      }));
+
+    // Ask Gemini
+    const answer = await askGemini(contents, memoryText);
+
+    // Save Arash response
+    const { error: saveAnswerError } = await supabase
+      .from("mihan_messages")
+      .insert({
+        user_id: user.id,
+        room_id,
+        sender_role: "assistant",
+        content: answer
+      });
+
+    if (saveAnswerError) {
+      throw new Error("Could not save assistant response");
+    }
+
+    return res.json({
+      ok: true,
+      reply: answer,
+      assistant: "Arash"
+    });
+
+  } catch (error) {
+    console.error("Chat error:", error.message);
+
+    return res.status(500).json({
+      error: "Chat request failed",
+      message: error.message
+    });
+  }
+}
+
 // Health check
 app.get("/health", (_req, res) => {
   res.json({
@@ -159,7 +334,15 @@ app.get("/health", (_req, res) => {
   });
 });
 
-// Protect API routes
+// NEW: Browser connector route
+// Must be registered BEFORE normal API authentication.
+app.post(
+  "/api/connector/chat",
+  requireConnectorSecret,
+  handleChat
+);
+
+// Protect all remaining API routes
 app.use("/api", requireBotToken);
 
 // Get user memory and history
@@ -423,132 +606,8 @@ app.post("/api/messages", async (req, res) => {
   });
 });
 
-// Chat with Arash and Gemini
-app.post("/api/chat", async (req, res) => {
-  const {
-    external_user_id,
-    platform = "mihan_chat",
-    room_id,
-    message
-  } = req.body;
-
-  if (
-    !validString(external_user_id, 200) ||
-    !validString(platform, 40) ||
-    !validString(room_id, 200) ||
-    !validString(message, 8000)
-  ) {
-    return res.status(400).json({
-      error: "external_user_id, room_id and message are required"
-    });
-  }
-
-  try {
-    // Identify user
-    const { data: user, error: userError } = await supabase
-      .from("mihan_users")
-      .upsert(
-        {
-          platform,
-          external_user_id
-        },
-        {
-          onConflict: "platform,external_user_id"
-        }
-      )
-      .select("id, memory_enabled")
-      .single();
-
-    if (userError) {
-      throw new Error("Could not load user");
-    }
-
-    // Load memory
-    let memoryText = "";
-
-    if (user.memory_enabled) {
-      const { data: memory, error: memoryError } = await supabase
-        .from("mihan_user_memory")
-        .select("summary, preferences, important_facts, topics")
-        .eq("user_id", user.id)
-        .maybeSingle();
-
-      if (memoryError) {
-        throw new Error("Could not load memory");
-      }
-
-      if (memory) {
-        memoryText = JSON.stringify(memory);
-      }
-    }
-
-    // Save user message
-    const { error: saveUserError } = await supabase
-      .from("mihan_messages")
-      .insert({
-        user_id: user.id,
-        room_id,
-        sender_role: "user",
-        content: message
-      });
-
-    if (saveUserError) {
-      throw new Error("Could not save user message");
-    }
-
-    // Load this user's history in this room
-    const { data: history, error: historyError } = await supabase
-      .from("mihan_messages")
-      .select("sender_role, content")
-      .eq("user_id", user.id)
-      .eq("room_id", room_id)
-      .in("sender_role", ["user", "assistant"])
-      .order("created_at", { ascending: false })
-      .limit(16);
-
-    if (historyError) {
-      throw new Error("Could not load chat history");
-    }
-
-    const contents = (history || [])
-      .reverse()
-      .map(item => ({
-        role: item.sender_role === "assistant" ? "model" : "user",
-        parts: [{ text: item.content }]
-      }));
-
-    // Ask Gemini
-    const answer = await askGemini(contents, memoryText);
-
-    // Save Arash response
-    const { error: saveAnswerError } = await supabase
-      .from("mihan_messages")
-      .insert({
-        user_id: user.id,
-        room_id,
-        sender_role: "assistant",
-        content: answer
-      });
-
-    if (saveAnswerError) {
-      throw new Error("Could not save assistant response");
-    }
-
-    return res.json({
-      ok: true,
-      reply: answer,
-      assistant: "Arash"
-    });
-
-  } catch (error) {
-    console.error("Chat error:", error.message);
-
-    return res.status(500).json({
-      error: "Chat request failed",
-      message: error.message
-    });
-  }
-});
+// Existing chat route
+app.post("/api/chat", handleChat);
 
 // Start server
 const port = Number(process.env.PORT || 3000);
