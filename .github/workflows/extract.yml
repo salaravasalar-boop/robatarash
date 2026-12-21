@@ -1,0 +1,35 @@
+
+name: Extract Backend ZIP
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - "mihan-ai-arash-backend.zip"
+
+permissions:
+  contents: write
+
+jobs:
+  extract:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Extract ZIP
+        run: |
+          mkdir -p extracted
+          unzip -o mihan-ai-arash-backend.zip -d extracted
+          find extracted -type f
+
+      - name: Commit extracted files
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          cp -a extracted/. .
+          rm -rf extracted
+          git add .
+          git commit -m "Extract backend ZIP" || echo "No changes"
+          git push
