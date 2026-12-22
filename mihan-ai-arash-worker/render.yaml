@@ -1,0 +1,19 @@
+services:
+  - type: worker
+    name: arash-mihanchat-worker
+    runtime: docker
+    plan: starter
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    autoDeploy: true
+    envVars:
+      - key: MIHAN_CHAT_URL
+        value: https://barf.ferranti.ch/chat/
+      - key: ARASH_CONNECTOR_URL
+        value: https://mihan-ai-arash.onrender.com/api/connector/chat
+      - key: ARASH_USERNAME
+        sync: false
+      - key: ARASH_PASSWORD
+        sync: false
+      - key: ARASH_CONNECTOR_SECRET
+        sync: false
