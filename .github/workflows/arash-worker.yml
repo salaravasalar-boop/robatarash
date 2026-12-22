@@ -3,7 +3,9 @@ name: Arash AI Worker
 
 on:
   workflow_dispatch:
+
   schedule:
+    # 08:00, 13:00 and 18:00 Iran time
     - cron: "30 4,9,14 * * *"
 
 permissions:
@@ -43,4 +45,15 @@ jobs:
           ARASH_PASSWORD: ${{ secrets.ARASH_PASSWORD }}
           ARASH_CONNECTOR_URL: ${{ secrets.ARASH_CONNECTOR_URL }}
           ARASH_CONNECTOR_SECRET: ${{ secrets.ARASH_CONNECTOR_SECRET }}
-        run: timeout --signal=TERM 5h node worker.js
+
+        run: |
+          set +e
+          timeout --signal=TERM 5h node worker.js
+          status=$?
+
+          if [ "$status" -eq 124 ]; then
+            echo "Scheduled session finished normally."
+            exit 0
+          fi
+
+          exit "$status"
