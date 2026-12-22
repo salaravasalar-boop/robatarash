@@ -1,1 +1,0 @@
-Arash Independent Worker
