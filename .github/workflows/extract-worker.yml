@@ -1,0 +1,51 @@
+
+name: Extract Arash Worker ZIP
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  extract:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Extract ZIP
+        run: |
+          mkdir -p mihan-ai-arash-worker
+          python - <<'PY'
+          import zipfile
+          from pathlib import Path
+
+          zips = list(Path(".").glob("arash-independent-worker.zip"))
+          if not zips:
+              raise SystemExit("ZIP file not found")
+
+          with zipfile.ZipFile(zips[0]) as z:
+              for item in z.infolist():
+                  p = Path(item.filename)
+                  if p.is_absolute() or ".." in p.parts:
+                      continue
+                  if p.name in {
+                      "worker.js",
+                      "package.json",
+                      "Dockerfile",
+                      "render.yaml",
+                      "README.md"
+                  }:
+                      target = Path("mihan-ai-arash-worker") / p.name
+                      target.write_bytes(z.read(item))
+          PY
+
+      - name: Commit extracted files
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add mihan-ai-arash-worker/
+          git commit -m "Extract Arash worker files" || echo "No changes"
+          git push
