@@ -1,0 +1,46 @@
+
+name: Arash AI Worker
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "30 4,9,14 * * *"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: arash-worker
+  cancel-in-progress: true
+
+jobs:
+  run-arash:
+    runs-on: ubuntu-latest
+    timeout-minutes: 310
+
+    defaults:
+      run:
+        working-directory: mihan-ai-arash-worker
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Install dependencies
+        run: npm install
+
+      - name: Install Chromium
+        run: npx playwright install --with-deps chromium
+
+      - name: Start Arash
+        env:
+          ARASH_USERNAME: ${{ secrets.ARASH_USERNAME }}
+          ARASH_PASSWORD: ${{ secrets.ARASH_PASSWORD }}
+          ARASH_CONNECTOR_URL: ${{ secrets.ARASH_CONNECTOR_URL }}
+          ARASH_CONNECTOR_SECRET: ${{ secrets.ARASH_CONNECTOR_SECRET }}
+        run: timeout --signal=TERM 5h node worker.js
